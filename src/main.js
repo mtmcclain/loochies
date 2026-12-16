@@ -374,9 +374,14 @@ function level_Basher() {
 function level_Digger() {
   const lv = makeBase();
   addFloor(lv); addWalls(lv);
-  // Elevated dirt platform above exit
-  for (let x=6;x<20;x++){ lv.map[lv.height-6][x]=1; }
-  const exit = { x: 12*TILE, y:(lv.height-2)*TILE - 2*TILE, w:TILE,h:2*TILE };
+  // Full-width mound so they turn at the walls instead of walking off.
+  // Stop at height-4 so height-3 stays air — after digging they can walk the floor to EXIT.
+  for (let x = 1; x < lv.width - 1; x++) {
+    for (let y = lv.height - 7; y < lv.height - 3; y++) {
+      lv.map[y][x] = 1;
+    }
+  }
+  const exit = { x: (lv.width-2)*TILE, y:(lv.height-2)*TILE - 2*TILE, w:TILE,h:2*TILE };
   return {
     name:'Level 5 – Digger', ...lv,
     spawn:{ x:8*TILE+8, y:(lv.height-7)*TILE-1 },
@@ -406,9 +411,12 @@ class Loochie {
     this.animFrame = 0;
     this.markedForRemoval = false;
     this.fallStartY = this.y;
+    this.landedOnce = false;
     this.hasFloater = false;
     this.buildData = null; // {startTx,startTy,steps,progress}
     this.bashData = null; // {tiles}
+    this.digT = 0;
+    this.bashT = 0;
   }
   get rect() {
     return { x: this.x - this.width / 2, y: this.y - this.height, w: this.width, h: this.height };
@@ -461,7 +469,8 @@ function updateLoochie(l, dt) {
     // check fall damage only after they've landed once before
     const justLanded = l.vy > 0;
     if (justLanded) {
-      if (l.landedOnce && !l.hasFloater && l.y - l.fallStartY > 26) {
+      // Diggers sink with the shaft; don't splat on the last drop onto the floor
+      if (l.state !== 'dig' && l.landedOnce && !l.hasFloater && l.y - l.fallStartY > 26) {
         l.markedForRemoval = true;
         state.lost++;
         audio.play('fall');
@@ -470,10 +479,6 @@ function updateLoochie(l, dt) {
       l.landedOnce = true; // first safe landing sets this
     }
     l.vy = 0;
-    // move horizontally
-    const aheadX = l.x + l.dir * 6;
-    const headY = l.y - l.height + 4;
-    const blocked = solidAt(aheadX, l.y) || solidAt(aheadX, headY);
     // turn at blockers
     for (const b of world.blockers) {
       if (b === l) continue;
@@ -482,53 +487,76 @@ function updateLoochie(l, dt) {
         break;
       }
     }
-    if (blocked) {
-      l.dir *= -1;
-    } else {
-      // special jobs handling when on ground
-      if (l.state === 'build' && l.buildData) {
-        l.buildData.progress += dt;
-        if (l.buildData.progress >= 0.12) {
-          l.buildData.progress = 0;
-          const i = l.buildData.stepsMade || 0;
-          const tx = l.buildData.startTx + i * (l.dir>0?1:-1);
-          const floorTop = level.height - 2;
-          const floorBot = level.height - 1;
-          if (tx > 0 && tx < level.width - 1) {
-            level.map[floorTop][tx] = 1;
-            level.map[floorBot][tx] = 1;
-          }
-          l.buildData.stepsMade = i + 1;
-          if (l.buildData.stepsMade >= l.buildData.total) {
-            l.state = 'walk'; l.buildData = null;
-          }
+
+    const aheadX = l.x + l.dir * 6;
+    const headY = l.y - l.height + 4;
+    const blocked = solidAt(aheadX, l.y) || solidAt(aheadX, headY);
+    const footAhead = solidAt(aheadX, feetY + 1);
+
+    // Jobs run even when facing a wall (bashers must not turn away from brick)
+    if (l.state === 'build' && l.buildData) {
+      l.buildData.progress += dt;
+      if (l.buildData.progress >= 0.12) {
+        l.buildData.progress = 0;
+        const i = l.buildData.stepsMade || 0;
+        const tx = l.buildData.startTx + i * (l.dir > 0 ? 1 : -1);
+        const floorTop = level.height - 2;
+        const floorBot = level.height - 1;
+        if (tx > 0 && tx < level.width - 1) {
+          level.map[floorTop][tx] = 1;
+          level.map[floorBot][tx] = 1;
         }
-      } else if (l.state === 'dig') {
-        const tx = Math.floor(l.x / TILE);
-        const ty = Math.floor(l.y / TILE);
-        if (ty+1 < level.height && level.map[ty+1][tx] === 1) {
-          level.map[ty+1][tx] = 0;
+        l.buildData.stepsMade = i + 1;
+        if (l.buildData.stepsMade >= l.buildData.total) {
+          l.state = 'walk';
+          l.buildData = null;
+        }
+      }
+      // Wait on the ledge until the next floor tile exists; do not walk into the gap
+      if (footAhead && !blocked) l.x += l.dir * l.vx;
+    } else if (l.state === 'dig') {
+      const tx = Math.floor(l.x / TILE);
+      const feetTy = Math.floor((l.y + 1) / TILE);
+      l.digT += dt;
+      if (l.digT >= 0.18) {
+        l.digT = 0;
+        // Stop at the walkable ground floor so they can head to EXIT
+        if (feetTy >= level.height - 2) {
+          l.state = 'walk';
+        } else if (feetTy >= 0 && feetTy < level.height && level.map[feetTy][tx] === 1) {
+          level.map[feetTy][tx] = 0;
         } else {
           l.state = 'walk';
         }
-      } else if (l.state === 'bash' && l.bashData) {
-        const tx = Math.floor((l.x + l.dir*8) / TILE);
-        const ty = Math.floor((l.y - 8) / TILE);
+      }
+      // stay in the shaft while digging
+    } else if (l.state === 'bash' && l.bashData) {
+      l.bashT += dt;
+      if (l.bashT >= 0.16) {
+        l.bashT = 0;
+        const tx = Math.floor((l.x + l.dir * 8) / TILE);
+        const feetTy = Math.floor((l.y + 1) / TILE);
         let removed = 0;
-        for (let y=ty-1;y<=ty+1;y++) {
-          const xx = tx;
-          if (y>=0 && y<level.height && xx>0 && xx<level.width-1 && level.map[y][xx]===2) { level.map[y][xx]=0; removed++; }
+        for (let y = feetTy - 4; y <= feetTy - 1; y++) {
+          if (y >= 0 && y < level.height && tx > 0 && tx < level.width - 1 && level.map[y][tx] === 2) {
+            level.map[y][tx] = 0;
+            removed++;
+          }
         }
-        l.bashData.tiles--;
-        if (l.bashData.tiles<=0 || removed===0) { l.state='walk'; l.bashData=null; }
+        if (removed > 0) {
+          l.bashData.tiles--;
+          if (l.bashData.tiles <= 0) {
+            l.state = 'walk';
+            l.bashData = null;
+          }
+        }
       }
-
-      // step off ledge check
-      const footAhead = solidAt(aheadX, feetY + 1);
-      if (!footAhead) {
-        // start falling
-        l.y += 1; // step down
-      }
+      // Walk up to the wall; never turn away while bashing
+      if (!blocked && footAhead) l.x += l.dir * l.vx;
+    } else if (blocked) {
+      l.dir *= -1;
+    } else {
+      if (!footAhead) l.y += 1;
       l.x += l.dir * l.vx;
     }
   }
