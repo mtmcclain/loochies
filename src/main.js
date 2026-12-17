@@ -55,8 +55,8 @@ floaterBtn.addEventListener('click', () => {
   toggleTool('floater', floaterBtn);
 });
 restartBtn.addEventListener('click', () => setupLevel());
-nextBtn.addEventListener('click', () => { state.currentLevel = (state.currentLevel + 1) % levels.length; setupLevel(); });
-selectBtn.addEventListener('click', () => { state.currentLevel = (state.currentLevel + 1) % levels.length; setupLevel(); });
+nextBtn.addEventListener('click', () => { state.currentLevel = (state.currentLevel + 1) % LEVEL_COUNT; setupLevel(); });
+selectBtn.addEventListener('click', () => { state.currentLevel = (state.currentLevel + 1) % LEVEL_COUNT; setupLevel(); });
 
 function selectNone() {
   state.selectedTool = 'none';
@@ -72,7 +72,7 @@ function toggleTool(tool, btn) {
   }
 }
 
-// Integer scaling to fill screen while staying crisp
+// Scale to fill the stage; pixelated so fractional scale still stays sharp-ish
 function fitCanvas() {
   const dpr = window.devicePixelRatio || 1;
   const vv = window.visualViewport;
@@ -81,11 +81,10 @@ function fitCanvas() {
   const hud = document.getElementById('hud');
   const hudH = Math.ceil(hud.getBoundingClientRect().height);
   const availW = vw;
-  const availH = vh - hudH;
+  const availH = Math.max(1, vh - hudH);
   stage.style.width = `${availW}px`;
   stage.style.height = `${availH}px`;
-  let scale = Math.floor(Math.min(availW / VIRTUAL_W, availH / VIRTUAL_H));
-  if (scale < 1) scale = Math.min(availW / VIRTUAL_W, availH / VIRTUAL_H);
+  const scale = Math.min(availW / VIRTUAL_W, availH / VIRTUAL_H);
   const cssW = VIRTUAL_W * scale;
   const cssH = VIRTUAL_H * scale;
   canvas.width = Math.round(VIRTUAL_W * scale * dpr);
@@ -101,6 +100,10 @@ let ctx = fitCanvas();
 window.addEventListener('resize', () => (ctx = fitCanvas()));
 if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', () => (ctx = fitCanvas()));
+}
+const hudEl = document.getElementById('hud');
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(() => { ctx = fitCanvas(); }).observe(hudEl);
 }
 
 // ---- Audio (Web Audio API) ----
@@ -391,8 +394,12 @@ function level_Digger() {
   };
 }
 
-const levels = [level_Blocker(), level_Floater(), level_Builder(), level_Basher(), level_Digger()];
-let level = levels[0];
+const makeLevels = [level_Blocker, level_Floater, level_Builder, level_Basher, level_Digger];
+const LEVEL_COUNT = makeLevels.length;
+function freshLevel(i) {
+  return makeLevels[i % LEVEL_COUNT]();
+}
+let level = freshLevel(0);
 
 // Entity system
 class Loochie {
@@ -442,6 +449,22 @@ function tileAt(px, py) {
 function solidAt(px, py) {
   const t = tileAt(px, py);
   return t === 1 || t === 2;
+}
+
+function faceBashableWall(l) {
+  const tx = Math.floor(l.x / TILE);
+  let best = null;
+  for (let x = 1; x < level.width - 1; x++) {
+    let brick = false;
+    for (let y = 0; y < level.height; y++) {
+      if (level.map[y][x] === 2) { brick = true; break; }
+    }
+    if (!brick) continue;
+    const dist = x - tx;
+    if (dist === 0) continue;
+    if (best === null || Math.abs(dist) < Math.abs(best)) best = dist;
+  }
+  if (best !== null) l.dir = best > 0 ? 1 : -1;
 }
 
 function intersects(a, b) {
@@ -701,15 +724,24 @@ function drawLoochie(l) {
 // (Old procedural pixel art kept in git history; now drawing from sheet)
 
 function drawUI() {
-  const txt = `Saved ${state.saved}/${state.total}  Goal ${state.goal}  Time ${Math.ceil(state.timeLeft)}s`;
-  hudStatus.textContent = state.over ? (state.saved >= state.goal ? 'You did it! 🎉' : 'Level failed') : txt;
+  const score = `Saved ${state.saved}/${state.total}`;
+  if (state.over) {
+    hudStatus.textContent = state.saved >= state.goal
+      ? `You did it! 🎉  ${score}`
+      : `Level failed  ${score}`;
+  } else {
+    hudStatus.textContent = `${score}  Goal ${state.goal}  Time ${Math.ceil(state.timeLeft)}s`;
+  }
   blockerCountEl.textContent = String(state.jobCounts.blocker);
   builderCountEl.textContent = String(state.jobCounts.builder);
   diggerCountEl.textContent = String(state.jobCounts.digger);
   basherCountEl.textContent = String(state.jobCounts.basher);
   floaterCountEl.textContent = String(state.jobCounts.floater);
   for (const [btn, key] of [[blockerBtn,'blocker'],[builderBtn,'builder'],[diggerBtn,'digger'],[basherBtn,'basher'],[floaterBtn,'floater']]) {
-    btn.disabled = state.jobCounts[key] <= 0 || state.over;
+    const n = state.jobCounts[key];
+    btn.hidden = n <= 0;
+    btn.disabled = n <= 0 || state.over;
+    if (n <= 0 && state.selectedTool === key) selectNone();
   }
 }
 
@@ -734,11 +766,21 @@ function onPointer(e) {
     const aspect = crop.sw / crop.sh;
     const destH = 30; // base height
     const destW = Math.round(destH * aspect);
-    const pad = 6;
+    const pad = 14;
     const rect = { x: l.x - destW / 2 - pad, y: l.y - destH - pad, w: destW + pad * 2, h: destH + pad * 2 };
     if (x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h) {
       target = l;
       break;
+    }
+  }
+  // Phone: if the tap missed the sprite box, take the nearest Loochie in range
+  if (!target) {
+    let best = 36;
+    for (let i = world.loochies.length - 1; i >= 0; i--) {
+      const l = world.loochies[i];
+      if (l.state === 'block') continue;
+      const d = Math.hypot(x - l.x, y - (l.y - 15));
+      if (d < best) { best = d; target = l; }
     }
   }
   if (target) {
@@ -760,6 +802,7 @@ function onPointer(e) {
     } else if (tool === 'basher' && state.jobCounts.basher>0) {
       target.state = 'bash';
       target.bashData = { tiles: 6 };
+      faceBashableWall(target);
       spend('basher');
     } else if (tool === 'floater' && state.jobCounts.floater>0) {
       target.hasFloater = true;
@@ -798,6 +841,8 @@ function step(dt) {
       world.spawned++;
       const l = new Loochie(level.spawn.x, level.spawn.y);
       l.dir = 1; // walk right initially
+      // Spawned on solid ground already "landed" so the next high drop can splat
+      if (solidAt(l.x, l.y + 1)) l.landedOnce = true;
       world.loochies.push(l);
       audio.play('spawn');
     }
@@ -841,16 +886,14 @@ function setupLevel() {
   state.saved = 0;
   state.lost = 0;
   state.over = false;
-  level = levels[state.currentLevel % levels.length];
+  level = freshLevel(state.currentLevel);
   state.total = level.total;
   state.goal = level.goal;
   state.timeLeft = level.time;
   state.jobCounts = { ...level.jobs };
-  // ensure fresh map references
-  level.map = level.map.map(r=>r.slice());
-  level.exit = { ...level.exit };
   state.selectedTool = 'none'; selectNone();
   drawUI();
+  ctx = fitCanvas();
 }
 
 setupLevel();
