@@ -2,7 +2,7 @@
 
 Lemmings-style puzzle as a mobile-first PWA (iPhone Safari → Share → Add to Home Screen).
 
-Play: https://mtmcclain.github.io/loochies/?v=15
+Play: https://mtmcclain.github.io/loochies/?v=16
 
 ## What’s in the game
 - Brunette pixel-girl Loochies from `assets/loochies-art.png`
@@ -28,4 +28,4 @@ Play: https://mtmcclain.github.io/loochies/?v=15
 3. iPhone: Safari → Share → Add to Home Screen.
 
 ## Tech
-Static HTML/Canvas, integer scaling, no build step. PWA: `manifest.webmanifest` + `sw.js`.
+Static HTML/Canvas, no build step. PWA: `manifest.webmanifest` + `sw.js`.

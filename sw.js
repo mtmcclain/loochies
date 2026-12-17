@@ -1,8 +1,8 @@
 /* Loochies Service Worker
- * v15: bump cache, network-first for HTML/JS, never cache sw.js
+ * v16: bump cache, network-first for HTML/JS, never cache sw.js
  *     Runtime-cache sound files when they exist.
  */
-const CACHE_NAME = 'loochies-v15';
+const CACHE_NAME = 'loochies-v16';
 const OFFLINE_URLS = [
   './',
   './index.html',
